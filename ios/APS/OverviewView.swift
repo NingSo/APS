@@ -32,7 +32,7 @@ struct OverviewView: View {
                 if let host = store.host { addressCard(host) }
                 else {
                     SignalCard {
-                        Text("先找到局域网").signalFont(20)
+                        Text(store.waitingForLAN ? "等待原局域网恢复" : "先找到局域网").signalFont(20)
                         Text("让客户端与手机接入同一可信网络。没有可达地址时，不生成连接二维码。").signalFont(12).foregroundColor(Signal.secondary)
                         SecondaryAction(title:"检查连接",glyph:.link) { store.navigate(.diagnostics) }
                     }
@@ -50,7 +50,7 @@ struct OverviewView: View {
     }
     private var orbitArea: some View {
         ZStack {
-            SignalOrbit(phase:store.session.phase,animate:!reduced && store.foreground,action:store.power).offset(y:-7)
+            SignalOrbit(phase:store.session.phase,animate:!reduced && store.foreground,waitingForLAN:store.waitingForLAN,action:store.power).offset(y:-7)
             HStack {
                 VStack(alignment:.leading,spacing:7) {
                     Eyebrow(text:"LOCAL",color:Signal.muted)
@@ -73,6 +73,7 @@ struct OverviewView: View {
         }.frame(height:215)
     }
     private var statusText: String {
+        if store.waitingForLAN { return "等待原局域网恢复 · 最长 15 秒" }
         switch store.session.phase {
         case .running: return "本地监听自检通过 · 请保持前台"
         case .starting: return "绑定端口 · 校验本地监听"

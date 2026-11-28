@@ -34,8 +34,11 @@ final class AppStore: ObservableObject {
     private let readAddresses: () -> [LocalAddress]
     private var monitor: NWPathMonitor?
     private var toastTask: Task<Void, Never>?
-    private var lastPath: NWPath?
-    private var resumeRevision: Int?
+    private var wifiGateways: Set<String> = []
+    private var approvedAddresses: [LocalAddress]?
+    @Published private var reconnectUntil: ContinuousClock.Instant?
+    private var reconnectTask: Task<Void, Never>?
+    var waitingForLAN: Bool { reconnectUntil != nil }
     private var fixture = false
     static let preferencesKey = "aps.ios.preferences.v1"
 
@@ -61,9 +64,10 @@ final class AppStore: ObservableObject {
             monitor.start(queue: DispatchQueue(label: "aps.path.monitor"))
         }
     }
-    deinit { monitor?.cancel(); toastTask?.cancel() }
+    deinit { monitor?.cancel(); toastTask?.cancel(); reconnectTask?.cancel() }
     var host: String? {
-        addresses.contains(where: { $0.host == selectedAddress }) ? selectedAddress : addresses.first?.host
+        if waitingForLAN { return nil }
+        return addresses.contains(where: { $0.host == selectedAddress }) ? selectedAddress : addresses.first?.host
     }
     var filteredEvents: [SessionEvent] {
         session.events.reversed().filter {
@@ -81,7 +85,8 @@ final class AppStore: ObservableObject {
     }
     func power() {
         guard !session.phase.busy else { return }
-        if session.phase == .running { sheet = .stop }
+        if waitingForLAN { stop() }
+        else if session.phase == .running { sheet = .stop }
         else if session.phase == .failed, let kind = session.failedListener { sheet = .port(kind) }
         else { requestConsent() }
     }
@@ -96,11 +101,18 @@ final class AppStore: ObservableObject {
               self.host == host, networkRevision == revision else {
             sheet = nil; note("网络或配置已改变，请重新确认后启动"); return
         }
+        selectedAddress = host
+        approvedAddresses = addresses
+        startListeners()
+    }
+    private func startListeners() {
+        guard let approvedAddresses else { return }
         sheet = nil; pending = .starting; session.phase = .starting
-        engine.start(preferences, localHosts: Set(addresses.map(\.host)))
+        engine.start(preferences, localHosts: Set(approvedAddresses.map(\.host)))
     }
     func stop() {
-        resumeRevision = nil
+        approvedAddresses = nil
+        cancelReconnect()
         stopListeners()
     }
     private func stopListeners() {
@@ -116,14 +128,17 @@ final class AppStore: ObservableObject {
               let port = Int(text), !session.phase.busy else { return false }
         let wasRunning = session.phase == .running
         let wasFailed = session.phase == .failed
-        resumeRevision = nil
         preferences = preferences.editing(kind, port: port, enabled: enabled)
+        if !wasRunning || !preferences.hasProtocol {
+            approvedAddresses = nil
+            cancelReconnect()
+        }
         persist(); sheet = nil
         if wasFailed && session.failedListener == kind { session.failedListener = nil }
         if wasRunning {
             pending = preferences.hasProtocol ? .starting : .stopping
             session.phase = pending!
-            engine.reconfigure(preferences, localHosts: Set(addresses.map(\.host)))
+            engine.reconfigure(preferences, localHosts: Set((approvedAddresses ?? addresses).map(\.host)))
         } else if wasFailed, preferences.hasProtocol { requestConsent() }
         else { note("配置已保存，下次启动时生效") }
         return true
@@ -136,22 +151,62 @@ final class AppStore: ObservableObject {
         note("连接地址已更新，请同步修改客户端")
     }
     private func refreshPath(_ path: NWPath) {
-        let changed = lastPath.map { $0 != path } ?? false
-        lastPath = path
-        refreshNetwork(forceInvalidation: changed)
+        // The default route is the phone's uplink. Cellular and VPN changes need not affect LAN clients.
+        let routers = path.gateways.compactMap { endpoint -> String? in
+            guard path.usesInterfaceType(.wifi), case .hostPort(.ipv4(let ip), _) = endpoint,
+                  ip.interface == nil || ip.interface?.type == .wifi else { return nil }
+            return ip.rawValue.map(String.init).joined(separator: ".")
+        }
+        refreshNetwork(observedWiFiGateways: Set(routers))
     }
-    func refreshNetwork(forceInvalidation: Bool = false) {
+    func refreshNetwork() {
+        if let monitor { refreshPath(monitor.currentPath) }
+        else { refreshNetwork(observedWiFiGateways: []) }
+    }
+    func refreshNetwork(observedWiFiGateways: Set<String>) {
         guard !fixture else { return }
         let next = readAddresses()
-        let changed = next != addresses || forceInvalidation
-        addresses = next
-        if !next.contains(where: { $0.host == selectedAddress }) { selectedAddress = next.first?.host }
-        if changed {
+        let known = approvedAddresses ?? addresses
+        let newInterfaceOrIP = next.contains { !known.contains($0) }
+        let routerChanged = !observedWiFiGateways.isEmpty && !wifiGateways.isEmpty && observedWiFiGateways != wifiGateways
+        if !observedWiFiGateways.isEmpty {
+            wifiGateways = observedWiFiGateways
+        } else if newInterfaceOrIP {
+            wifiGateways = []
+        }
+        if next != addresses || routerChanged {
+            addresses = next
+            if approvedAddresses == nil || newInterfaceOrIP || routerChanged {
+                if !next.contains(where: { $0.host == selectedAddress }) { selectedAddress = next.first?.host }
+            }
             networkRevision += 1; invalidateSharing()
-            if resumeRevision != nil || session.phase == .running || session.phase == .starting {
-                stop(); note("网络已改变，请确认新网络可信后重新启动。")
+        }
+        guard approvedAddresses != nil else { return }
+        if routerChanged || newInterfaceOrIP {
+            stop(); note("接入的局域网已改变，请重新确认后启动。")
+        } else if let reconnectUntil, .now >= reconnectUntil {
+            stop(); note("原局域网未及时恢复，请重新启动代理。")
+        } else if !next.contains(where: { $0.host == selectedAddress }) {
+            waitForLAN()
+        } else {
+            cancelReconnect()
+            resumeIfStopped()
+        }
+    }
+    private func waitForLAN() {
+        guard !waitingForLAN else { return }
+        reconnectUntil = .now.advanced(by: .seconds(15))
+        stopListeners()
+        reconnectTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                self?.refreshNetwork()
             }
         }
+    }
+    private func cancelReconnect() {
+        guard waitingForLAN else { return }
+        reconnectTask?.cancel(); reconnectTask = nil; reconnectUntil = nil
     }
     private func invalidateSharing() {
         switch sheet { case .consent, .share: sheet = nil; default: break }
@@ -159,19 +214,13 @@ final class AppStore: ObservableObject {
     func setForeground(_ active: Bool, background: Bool) {
         foreground = active; updateIdleTimer()
         if background {
-            if session.phase == .running { resumeRevision = networkRevision }
             stopListeners()
-        } else if active {
-            if let monitor { refreshPath(monitor.currentPath) } else { refreshNetwork() }
-            resumeIfStopped()
-        }
+        } else if active { refreshNetwork() }
     }
     private func resumeIfStopped() {
-        guard foreground, session.phase == .stopped, let revision = resumeRevision else { return }
-        guard revision == networkRevision, let host, monitor == nil || lastPath?.status == .satisfied else {
-            resumeRevision = nil; note("请重新确认当前网络后启动代理。"); return
-        }
-        confirmStart(host: host, revision: revision)
+        guard foreground, session.phase == .stopped, !waitingForLAN, approvedAddresses != nil,
+              addresses.contains(where: { $0.host == selectedAddress }) else { return }
+        startListeners()
     }
     func copy(_ value: String) { UIPasteboard.general.string = value; note("已复制") }
     func note(_ text: String) {
@@ -194,7 +243,7 @@ final class AppStore: ObservableObject {
         if pending == .starting && state.phase == .stopped { return }
         if pending == .stopping && state.phase != .stopped { return }
         pending = nil; session = state; updateIdleTimer()
-        if state.phase == .running || state.phase == .failed { resumeRevision = nil }
+        if state.phase == .failed { approvedAddresses = nil; cancelReconnect() }
         resumeIfStopped()
     }
     private func persist() {

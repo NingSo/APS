@@ -3,7 +3,9 @@ import SwiftUI
 struct SignalOrbit: View {
     let phase: Phase
     let animate: Bool
+    let waitingForLAN: Bool
     let action: () -> Void
+    private var actionTitle: String { waitingForLAN ? "取消重连" : phase.action }
     @State private var epoch = ProcessInfo.processInfo.systemUptime
     private var outerSpins: Bool { animate && (phase == .running || phase == .starting) }
     private var middleSpins: Bool { animate && (phase == .running || phase == .starting || phase == .failed) }
@@ -21,13 +23,13 @@ struct SignalOrbit: View {
             Button(action: action) {
                 VStack(spacing: 9) {
                     SignalIcon(glyph: phase == .failed ? .alert : .power, color: centerColor).frame(width: 26, height: 26)
-                    Text(phase.action).signalFont(17).foregroundColor(centerColor)
-                    Eyebrow(text: phase == .running ? "TAP TO STOP" : phase.busy ? "PLEASE WAIT" : "TAP TO START")
+                    Text(actionTitle).signalFont(17).foregroundColor(centerColor)
+                    Eyebrow(text: waitingForLAN ? "TAP TO CANCEL" : phase == .running ? "TAP TO STOP" : phase.busy ? "PLEASE WAIT" : "TAP TO START")
                 }.frame(width: 124, height: 124)
                     .background(RadialGradient(colors: [centerColor.opacity(0.06), .clear], center: .center, startRadius: 0, endRadius: 62), in: Circle())
                     .contentShape(Circle())
             }.buttonStyle(PressFeedback()).disabled(phase.busy)
-                .accessibilityIdentifier("power-control").accessibilityLabel(phase.action)
+                .accessibilityIdentifier("power-control").accessibilityLabel(actionTitle)
         }.frame(width: 206, height: 206)
             .onChange(of: spinKey) { _ in epoch = ProcessInfo.processInfo.systemUptime }
     }

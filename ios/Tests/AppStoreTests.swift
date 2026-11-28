@@ -33,16 +33,17 @@ final class AppStoreTests:XCTestCase {
         model.confirmStart(host:"192.0.2.10",revision:-1)
         XCTAssertEqual(model.session.phase,.stopped)
     }
-    @MainActor private func runningStore() async throws -> AppStore {
+    @MainActor private func runningStore(readAddresses: @escaping () -> [LocalAddress] = {
+        [LocalAddress(host:"192.0.2.10",interface:"en0")]
+    }) async throws -> AppStore {
         let name = "aps.tests." + UUID().uuidString
         let defaults = UserDefaults(suiteName:name)!
         addTeardownBlock { UserDefaults(suiteName:name)?.removePersistentDomain(forName:name) }
-        let address = LocalAddress(host:"192.0.2.10",interface:"en0")
-        let store = AppStore(defaults:defaults,monitorNetwork:false,readAddresses:{ [address] })
+        let store = AppStore(defaults:defaults,monitorNetwork:false,readAddresses:readAddresses)
         XCTAssertTrue(store.save(.http,text:String(try unusedPort()),enabled:true))
         XCTAssertTrue(store.save(.socks5,text:String(store.preferences.socksPort),enabled:false))
         store.requestConsent()
-        store.confirmStart(host:address.host,revision:store.networkRevision)
+        store.confirmStart(host:try XCTUnwrap(store.host),revision:store.networkRevision)
         await waitForPhase(.running,in:store)
         return store
     }
@@ -66,15 +67,76 @@ final class AppStoreTests:XCTestCase {
         store.setForeground(false,background:true); store.setForeground(true,background:false)
         XCTAssertEqual(store.session.phase,.stopped)
     }
-    @MainActor func testObservedPathChangeWhileAwayRequiresFreshConsentEvenAtSameAddress() async throws {
+    @MainActor func testBriefLossOfLANAutomaticallyReopensConfirmedPort() async throws {
+        let original = [LocalAddress(host:"192.0.2.10",interface:"bridge100")]
+        var addresses = original
+        let store = try await runningStore { addresses }
+        defer { store.stop() }
+        let port = store.session.configuration?.httpPort
+        addresses = []; store.refreshNetwork()
+        await waitForPhase(.stopped,in:store)
+        addresses = original
+        await waitForPhase(.running,in:store)
+        XCTAssertEqual(store.session.configuration?.httpPort,port)
+        XCTAssertNil(store.sheet)
+    }
+    @MainActor func testChangedWiFiGatewayWhileAwayRequiresFreshConsentEvenAtSameAddress() async throws {
         let store = try await runningStore()
+        store.refreshNetwork(observedWiFiGateways:["192.0.2.1"])
         store.setForeground(false,background:true)
         await waitForPhase(.stopped,in:store)
-        store.refreshNetwork(forceInvalidation:true)
+        store.refreshNetwork(observedWiFiGateways:["192.0.2.2"])
         store.setForeground(true,background:false)
         XCTAssertEqual(store.session.phase,.stopped)
         store.power()
         XCTAssertEqual(store.sheet,.consent("192.0.2.10",store.networkRevision))
+    }
+    @MainActor func testUplinkUpdatesKeepTheOriginalListenerAndSession() async throws {
+        let hotspot = LocalAddress(host:"192.0.2.10",interface:"bridge100")
+        let secondary = LocalAddress(host:"192.0.2.20",interface:"en0")
+        var addresses = [hotspot,secondary]
+        let store = try await runningStore { addresses }
+        defer { store.stop() }
+        let started = try XCTUnwrap(store.session.startedUptime)
+        let revision = store.networkRevision
+        for routers: Set<String> in [["192.0.2.1"], [], [], ["192.0.2.1"]] {
+            store.refreshNetwork(observedWiFiGateways:routers)
+            XCTAssertEqual(store.session.phase,.running)
+            XCTAssertEqual(store.session.startedUptime,started)
+            XCTAssertEqual(store.networkRevision,revision)
+        }
+        addresses = [hotspot]; store.refreshNetwork()
+        addresses = [hotspot,secondary]; store.refreshNetwork()
+        XCTAssertEqual(store.session.startedUptime,started)
+        XCTAssertEqual(store.session.phase,.running)
+    }
+    @MainActor func testDifferentLANOrManualStopCancelsReconnect() async throws {
+        for manualStop in [false,true] {
+            let original = [LocalAddress(host:"192.0.2.10",interface:"bridge100")]
+            var addresses = original
+            let store = try await runningStore { addresses }
+            addresses = []; store.refreshNetwork()
+            await waitForPhase(.stopped,in:store)
+            XCTAssertTrue(store.waitingForLAN)
+            if manualStop { store.power() }
+            addresses = manualStop ? original : [LocalAddress(host:"192.0.2.11",interface:"en0")]
+            store.refreshNetwork()
+            XCTAssertFalse(store.waitingForLAN)
+            XCTAssertEqual(store.session.phase,.stopped)
+            addresses = original; store.refreshNetwork()
+            XCTAssertEqual(store.session.phase,.stopped)
+        }
+    }
+    @MainActor func testExpiredLANRecoveryRequiresConsent() async throws {
+        let original = [LocalAddress(host:"192.0.2.10",interface:"bridge100")]
+        var addresses = original
+        let store = try await runningStore { addresses }
+        addresses = []; store.refreshNetwork()
+        await waitForPhase(.stopped,in:store)
+        try await Task.sleep(for:.seconds(15))
+        addresses = original; store.refreshNetwork()
+        XCTAssertFalse(store.waitingForLAN)
+        XCTAssertEqual(store.session.phase,.stopped)
     }
     func testQRDecodesCurrentConfiguration() throws {
         let payload = configurationText(host:"192.0.2.10",preferences:Preferences(),kind:.http)
