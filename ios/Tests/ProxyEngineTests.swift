@@ -79,17 +79,27 @@ final class ProxyEngineTests:XCTestCase {
     }
     func testOccupiedPortFailsWithoutPartialListeners() throws {
         let peer = try LocalPeer(); defer { peer.stop() }
-        var settings = Preferences(); settings.httpPort = peer.port; settings.socksPort = try unusedPort()
-        let failed = SnapshotGate { $0.phase == .failed }
-        engine.observe(failed.accept); engine.start(settings,localHosts:[])
-        XCTAssertEqual(XCTWaiter.wait(for:[failed.expectation],timeout:15),.completed)
-        XCTAssertNil(failed.value?.configuration)
+        for kind in ProxyKind.allCases {
+            let other:ProxyKind = kind == .http ? .socks5 : .http
+            let settings = Preferences().editing(kind,port:peer.port,enabled:true)
+                .editing(other,port:try unusedPort(),enabled:true)
+            let failed = SnapshotGate { $0.phase == .failed }
+            engine.observe(failed.accept); engine.start(settings,localHosts:[])
+            XCTAssertEqual(XCTWaiter.wait(for:[failed.expectation],timeout:15),.completed)
+            XCTAssertNil(failed.value?.configuration)
+            XCTAssertEqual(failed.value?.failedListener,kind)
+            XCTAssertEqual(failed.value?.error,"\(kind.rawValue) :\(peer.port) 端口已被占用")
+            let stopped = SnapshotGate { $0.phase == .stopped }
+            engine.observe(stopped.accept); engine.stop()
+            XCTAssertEqual(XCTWaiter.wait(for:[stopped.expectation],timeout:5),.completed)
+        }
     }
     func testNoProtocolFails() {
         var settings = Preferences(); settings.httpEnabled = false; settings.socksEnabled = false
         let failed = SnapshotGate { $0.phase == .failed }
         engine.observe(failed.accept); engine.start(settings,localHosts:[])
         XCTAssertEqual(XCTWaiter.wait(for:[failed.expectation],timeout:3),.completed)
+        XCTAssertNil(failed.value?.failedListener)
     }
     func testReconfigurationAndStop() throws {
         let settings = try start()

@@ -14,7 +14,11 @@ struct OverviewView: View {
                 if store.session.phase == .failed {
                     SignalCard {
                         Text(store.session.error ?? "请查看诊断和会话日志").signalFont(12).foregroundColor(Signal.error)
-                        SecondaryAction(title:"修改 HTTP 端口并重试",glyph:.tune) { store.sheet = .port(.http) }
+                        if let kind = store.session.failedListener {
+                            SecondaryAction(title:"修改 \(kind.rawValue) 端口并重试",glyph:.tune) { store.power() }
+                        } else {
+                            SecondaryAction(title:"重新启动",glyph:.power) { store.power() }
+                        }
                         SecondaryAction(title:"查看诊断",glyph:.activity) { store.navigate(.diagnostics) }
                     }
                 }

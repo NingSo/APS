@@ -54,15 +54,21 @@ final class ProxyEngine: @unchecked Sendable {
             self.snapshot.configuration = preferences
             self.snapshot.log(.info, "绑定端口 · 校验本地监听")
             self.publish()
-            do {
-                for kind in ProxyKind.allCases where preferences.enabled(kind) { try self.bind(kind, port: preferences.port(kind), generation: token) }
-                let timeout = DispatchWorkItem { [weak self] in
-                    guard let self, self.generation == token, self.snapshot.phase == .starting else { return }
+            for kind in ProxyKind.allCases where preferences.enabled(kind) {
+                do { try self.bind(kind, port: preferences.port(kind), generation: token) }
+                catch { self.failToBind(kind, error: error); return }
+            }
+            let timeout = DispatchWorkItem { [weak self] in
+                guard let self, self.generation == token, self.snapshot.phase == .starting else { return }
+                let pending = self.listeners.keys.filter { !self.verified.contains($0) }
+                if pending.count == 1, let kind = pending.first {
+                    self.fail("本地监听校验超时", listener: kind)
+                } else {
                     self.fail(ProxyFailure.timeout.localizedDescription)
                 }
-                self.startTimeout = timeout
-                self.queue.asyncAfter(deadline: .now() + 10, execute: timeout)
-            } catch { self.fail(error.localizedDescription) }
+            }
+            self.startTimeout = timeout
+            self.queue.asyncAfter(deadline: .now() + 10, execute: timeout)
         }
     }
     private func bind(_ kind: ProxyKind, port: Int, generation: Int) throws {
@@ -74,7 +80,7 @@ final class ProxyEngine: @unchecked Sendable {
             guard let self, self.generation == generation else { return }
             switch state {
             case .ready: self.verify(kind, port: port, generation: generation)
-            case .failed(let error): self.fail("\(kind.rawValue) :\(port) 无法监听：\(error.localizedDescription)")
+            case .failed(let error): self.failToBind(kind, error: error)
             default: break
             }
         }
@@ -107,17 +113,17 @@ final class ProxyEngine: @unchecked Sendable {
             case .ready:
                 connection.send(content: nonce, completion: .contentProcessed { [weak self, weak connection] error in
                     guard let self, let connection, self.generation == generation else { return }
-                    guard error == nil else { self.fail("本地监听校验失败"); return }
+                    guard error == nil else { self.fail("本地监听校验失败", listener: kind); return }
                     connection.receive(minimumIncompleteLength: nonce.count, maximumLength: nonce.count) { [weak self] data, _, _, error in
                         guard let self, self.generation == generation, self.snapshot.phase == .starting else { return }
-                        guard error == nil, data == nonce else { self.fail("本地监听校验失败"); return }
+                        guard error == nil, data == nonce else { self.fail("本地监听校验失败", listener: kind); return }
                         self.tokens.removeValue(forKey: kind)
                         self.probes.removeValue(forKey: kind)?.cancel()
                         self.verified.insert(kind)
                         if self.verified.count == self.listeners.count { self.didStart() }
                     }
                 })
-            case .failed: self.fail("本地监听校验失败")
+            case .failed: self.fail("本地监听校验失败", listener: kind)
             default: break
             }
         }
@@ -157,11 +163,20 @@ final class ProxyEngine: @unchecked Sendable {
         if snapshot.samples.count > 60 { snapshot.samples.removeFirst(snapshot.samples.count - 60) }
         publish()
     }
-    private func fail(_ reason: String) {
+    private func failToBind(_ kind: ProxyKind, error: Error) {
+        let inUse = (error as? NWError) == .posix(.EADDRINUSE)
+        fail(inUse ? "端口已被占用" : "无法监听：\(error.localizedDescription)", listener: kind)
+    }
+    private func fail(_ reason: String, listener: ProxyKind? = nil) {
+        let message: String
+        if let listener, let configuration = snapshot.configuration {
+            message = "\(listener.rawValue) :\(configuration.port(listener)) \(reason)"
+        } else { message = reason }
         generation += 1
-        snapshot.phase = .failed; snapshot.configuration = nil; snapshot.error = reason
+        snapshot.phase = .failed; snapshot.configuration = nil; snapshot.error = message
+        snapshot.failedListener = listener
         snapshot.active = 0; snapshot.receiveRate = 0; snapshot.sendRate = 0
-        snapshot.log(.error, reason)
+        snapshot.log(.error, message)
         releaseResources { }; publish()
     }
     private func warning(_ text: String) {

@@ -84,7 +84,7 @@ final class AppStore: ObservableObject {
     func power() {
         guard !session.phase.busy else { return }
         if session.phase == .running { sheet = .stop }
-        else if session.phase == .failed { sheet = .port(.http) }
+        else if session.phase == .failed, let kind = session.failedListener { sheet = .port(kind) }
         else { requestConsent() }
     }
     func requestConsent() {
@@ -117,6 +117,7 @@ final class AppStore: ObservableObject {
         let wasFailed = session.phase == .failed
         preferences = preferences.editing(kind, port: port, enabled: enabled)
         persist(); sheet = nil
+        if wasFailed && session.failedListener == kind { session.failedListener = nil }
         if wasRunning {
             pending = preferences.hasProtocol ? .starting : .stopping
             session.phase = pending!
@@ -201,7 +202,9 @@ final class AppStore: ObservableObject {
             session.samples = samples
             session.log(.info, "本地监听自检通过 · HTTP / SOCKS5")
         } else if name == "failed" {
-            session.phase = .failed; session.error = "HTTP 端口不可用"; session.log(.error, "HTTP 端口不可用")
+            let message = "SOCKS5 :\(preferences.socksPort) 端口已被占用"
+            session.phase = .failed; session.failedListener = .socks5
+            session.error = message; session.log(.error, message)
         }
     }
     #endif

@@ -74,6 +74,7 @@ struct SessionSnapshot: Sendable {
     var active = 0
     var total: Int64 = 0
     var error: String?
+    var failedListener: ProxyKind?
     var samples: [TrafficSample] = []
     var events: [SessionEvent] = []
     func listening(_ kind: ProxyKind, preferences: Preferences) -> Bool {

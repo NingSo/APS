@@ -57,6 +57,11 @@ final class SignalUITests:XCTestCase {
     }
     func testFailedState() {
         launch("failed"); XCTAssertTrue(app.staticTexts["连接，需要处理。"].exists); capture("10-failed")
+        app.buttons["power-control"].tap()
+        XCTAssertTrue(app.staticTexts["SOCKS5 监听配置"].waitForExistence(timeout:5))
+        app.buttons["关闭弹层"].tap()
+        app.buttons["修改 SOCKS5 端口并重试"].tap()
+        XCTAssertTrue(app.staticTexts["SOCKS5 监听配置"].waitForExistence(timeout:5))
     }
     func testLogSearchEmptyResult() {
         launch("running"); app.buttons["nav-activity"].tap()
