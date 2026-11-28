@@ -130,7 +130,7 @@ private final class SnapshotGate:@unchecked Sendable {
     }
 }
 private enum TestFailure:Error { case socket, timeout, unexpectedEOF, tooMuchData }
-private func unusedPort() throws -> Int {
+func unusedPort() throws -> Int {
     let fd = Darwin.socket(AF_INET,SOCK_STREAM,0); guard fd >= 0 else { throw TestFailure.socket }
     defer { Darwin.close(fd) }
     var address = sockaddr_in(); address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); address.sin_family = sa_family_t(AF_INET)

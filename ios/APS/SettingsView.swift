@@ -23,7 +23,7 @@ struct SettingsView: View {
                         }
                     }.tint(Signal.accent).frame(minHeight:56)
                     SignalDivider()
-                    SettingsRow(title:"后台与锁屏限制",subtitle:"进入后台时主动停止，返回后手动启动",glyph:.power) { store.sheet = .information(.background) }
+                    SettingsRow(title:"后台与锁屏限制",subtitle:"后台断开，网络未变时切回自动恢复",glyph:.power) { store.sheet = .information(.background) }
                     SignalDivider()
                     SettingsRow(title:"本地网络权限",subtitle:"在系统应用设置中查看；不伪造授权状态",glyph:.info) { openSettings() }
                 }

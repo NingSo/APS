@@ -1,5 +1,6 @@
 import XCTest
 import CoreImage
+import Combine
 @testable import APS
 
 final class AppStoreTests:XCTestCase {
@@ -31,6 +32,49 @@ final class AppStoreTests:XCTestCase {
         let model = AppStore(monitorNetwork:false)
         model.confirmStart(host:"192.0.2.10",revision:-1)
         XCTAssertEqual(model.session.phase,.stopped)
+    }
+    @MainActor private func runningStore() async throws -> AppStore {
+        let name = "aps.tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName:name)!
+        addTeardownBlock { UserDefaults(suiteName:name)?.removePersistentDomain(forName:name) }
+        let address = LocalAddress(host:"192.0.2.10",interface:"en0")
+        let store = AppStore(defaults:defaults,monitorNetwork:false,readAddresses:{ [address] })
+        XCTAssertTrue(store.save(.http,text:String(try unusedPort()),enabled:true))
+        XCTAssertTrue(store.save(.socks5,text:String(store.preferences.socksPort),enabled:false))
+        store.requestConsent()
+        store.confirmStart(host:address.host,revision:store.networkRevision)
+        await waitForPhase(.running,in:store)
+        return store
+    }
+    @MainActor private func waitForPhase(_ phase: Phase, in store: AppStore) async {
+        let reached = expectation(description:phase.rawValue)
+        let observer = store.$session.first { $0.phase == phase }.sink { _ in reached.fulfill() }
+        await fulfillment(of:[reached],timeout:12)
+        observer.cancel()
+    }
+    @MainActor func testForegroundReturnDuringStopReopensSamePort() async throws {
+        let store = try await runningStore()
+        let config = store.session.configuration
+        store.setForeground(false,background:true)
+        XCTAssertEqual(store.session.phase,.stopping)
+        store.setForeground(true,background:false)
+        await waitForPhase(.running,in:store)
+        XCTAssertNil(store.sheet)
+        XCTAssertEqual(store.session.configuration,config)
+        store.stop()
+        await waitForPhase(.stopped,in:store)
+        store.setForeground(false,background:true); store.setForeground(true,background:false)
+        XCTAssertEqual(store.session.phase,.stopped)
+    }
+    @MainActor func testObservedPathChangeWhileAwayRequiresFreshConsentEvenAtSameAddress() async throws {
+        let store = try await runningStore()
+        store.setForeground(false,background:true)
+        await waitForPhase(.stopped,in:store)
+        store.refreshNetwork(forceInvalidation:true)
+        store.setForeground(true,background:false)
+        XCTAssertEqual(store.session.phase,.stopped)
+        store.power()
+        XCTAssertEqual(store.sheet,.consent("192.0.2.10",store.networkRevision))
     }
     func testQRDecodesCurrentConfiguration() throws {
         let payload = configurationText(host:"192.0.2.10",preferences:Preferences(),kind:.http)

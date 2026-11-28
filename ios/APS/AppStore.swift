@@ -31,15 +31,19 @@ final class AppStore: ObservableObject {
     private var pending: Phase?
     private let engine: ProxyEngine
     private let defaults: UserDefaults
+    private let readAddresses: () -> [LocalAddress]
     private var monitor: NWPathMonitor?
     private var toastTask: Task<Void, Never>?
-    private var pathSignature: String?
+    private var lastPath: NWPath?
+    private var resumeRevision: Int?
     private var fixture = false
     static let preferencesKey = "aps.ios.preferences.v1"
 
-    init(defaults: UserDefaults = .standard, monitorNetwork: Bool = true, engine: ProxyEngine = ProxyEngine()) {
+    init(defaults: UserDefaults = .standard, monitorNetwork: Bool = true, engine: ProxyEngine = ProxyEngine(),
+         readAddresses: @escaping () -> [LocalAddress] = LocalNetwork.addresses) {
         self.defaults = defaults
         self.engine = engine
+        self.readAddresses = readAddresses
         if let data = defaults.data(forKey: Self.preferencesKey),
            let saved = try? JSONDecoder().decode(Preferences.self, from: data), saved.valid {
             preferences = saved
@@ -51,13 +55,7 @@ final class AppStore: ObservableObject {
             refreshNetwork()
             let monitor = NWPathMonitor()
             monitor.pathUpdateHandler = { [weak self] path in
-                let signature = "\(path.status):" + path.availableInterfaces.map { "\($0.name):\($0.index)" }.sorted().joined(separator: ",")
-                Task { @MainActor in
-                    guard let self = self else { return }
-                    let changed = self.pathSignature != nil && self.pathSignature != signature
-                    self.pathSignature = signature
-                    self.refreshNetwork(forceInvalidation: changed)
-                }
+                Task { @MainActor in self?.refreshPath(path) }
             }
             self.monitor = monitor
             monitor.start(queue: DispatchQueue(label: "aps.path.monitor"))
@@ -101,12 +99,15 @@ final class AppStore: ObservableObject {
         sheet = nil; pending = .starting; session.phase = .starting
         engine.start(preferences, localHosts: Set(addresses.map(\.host)))
     }
-    func stop(reason: String? = nil) {
+    func stop() {
+        resumeRevision = nil
+        stopListeners()
+    }
+    private func stopListeners() {
         sheet = nil
-        guard session.phase != .stopped else { return }
+        guard session.phase != .stopped && session.phase != .stopping else { return }
         pending = .stopping; session.phase = .stopping; updateIdleTimer()
         engine.stop()
-        if let reason = reason { note(reason) }
     }
     @discardableResult
     func save(_ kind: ProxyKind, text: String, enabled: Bool) -> Bool {
@@ -115,6 +116,7 @@ final class AppStore: ObservableObject {
               let port = Int(text), !session.phase.busy else { return false }
         let wasRunning = session.phase == .running
         let wasFailed = session.phase == .failed
+        resumeRevision = nil
         preferences = preferences.editing(kind, port: port, enabled: enabled)
         persist(); sheet = nil
         if wasFailed && session.failedListener == kind { session.failedListener = nil }
@@ -133,16 +135,21 @@ final class AppStore: ObservableObject {
         selectedAddress = address; networkRevision += 1; invalidateSharing()
         note("连接地址已更新，请同步修改客户端")
     }
+    private func refreshPath(_ path: NWPath) {
+        let changed = lastPath.map { $0 != path } ?? false
+        lastPath = path
+        refreshNetwork(forceInvalidation: changed)
+    }
     func refreshNetwork(forceInvalidation: Bool = false) {
         guard !fixture else { return }
-        let next = LocalNetwork.addresses()
+        let next = readAddresses()
         let changed = next != addresses || forceInvalidation
         addresses = next
         if !next.contains(where: { $0.host == selectedAddress }) { selectedAddress = next.first?.host }
         if changed {
             networkRevision += 1; invalidateSharing()
-            if session.phase == .running || session.phase == .starting {
-                stop(reason: "网络已改变，代理已停止。请确认新网络可信后重新启动。")
+            if resumeRevision != nil || session.phase == .running || session.phase == .starting {
+                stop(); note("网络已改变，请确认新网络可信后重新启动。")
             }
         }
     }
@@ -151,8 +158,20 @@ final class AppStore: ObservableObject {
     }
     func setForeground(_ active: Bool, background: Bool) {
         foreground = active; updateIdleTimer()
-        if background { stop(reason: "进入后台后代理已停止，返回后需手动启动。") }
-        else if active { refreshNetwork() }
+        if background {
+            if session.phase == .running { resumeRevision = networkRevision }
+            stopListeners()
+        } else if active {
+            if let monitor { refreshPath(monitor.currentPath) } else { refreshNetwork() }
+            resumeIfStopped()
+        }
+    }
+    private func resumeIfStopped() {
+        guard foreground, session.phase == .stopped, let revision = resumeRevision else { return }
+        guard revision == networkRevision, let host, monitor == nil || lastPath?.status == .satisfied else {
+            resumeRevision = nil; note("请重新确认当前网络后启动代理。"); return
+        }
+        confirmStart(host: host, revision: revision)
     }
     func copy(_ value: String) { UIPasteboard.general.string = value; note("已复制") }
     func note(_ text: String) {
@@ -173,8 +192,10 @@ final class AppStore: ObservableObject {
         guard !fixture, state.revision > lastRevision else { return }
         lastRevision = state.revision
         if pending == .starting && state.phase == .stopped { return }
-        if pending == .stopping && (state.phase == .running || state.phase == .starting) { return }
+        if pending == .stopping && state.phase != .stopped { return }
         pending = nil; session = state; updateIdleTimer()
+        if state.phase == .running || state.phase == .failed { resumeRevision = nil }
+        resumeIfStopped()
     }
     private func persist() {
         guard let data = try? JSONEncoder().encode(preferences) else { return }

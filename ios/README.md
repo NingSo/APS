@@ -31,7 +31,7 @@ The relay uses incremental bounded parsing, send-completion backpressure, startu
 
 ## iOS-specific limits
 
-This is a foreground-only LAN server. Going to the background stops the session; foreground return never starts it automatically. Optional screen-awake mode only affects foreground running sessions. No silent-audio/location workaround, Network Extension, VPN entitlement, hotspot management, UDP, BIND, authentication or device identity is claimed.
+Going to the background closes the listeners and existing connections. If the proxy was running, returning to the app reopens the same ports when no network change was detected. Clients can then reconnect. A manual stop, a detected network change or a fresh launch requires confirmation to start again. Optional screen-awake mode only affects foreground running sessions. No silent-audio/location workaround, Network Extension, VPN entitlement, hotspot management, UDP, BIND, authentication or device identity is claimed.
 
 `NSLocalNetworkUsageDescription` is supplied. A successful loopback self-test does **not** prove local-network permission, remote-client reachability or Internet reachability. The diagnostics page does not issue external probe requests. Network changes invalidate sharing/consent and stop serving until a new confirmation. A new Wi-Fi network reusing the same interface and address cannot always be distinguished without additional platform information; reconfirm trust when changing networks.
 

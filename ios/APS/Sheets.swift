@@ -43,7 +43,7 @@ private struct ConsentContent:View {
         Eyebrow(text:"BEFORE YOU START",color:Signal.warning)
         Text("只在可信网络中开启。").signalFont(25)
         Text("代理没有用户名和密码。可访问手机端口的设备能够使用代理；请勿在不可信网络中开启，或将端口映射到公网。").signalFont(13).foregroundColor(Signal.secondary).lineSpacing(5)
-        Text("iOS 版本需保持应用前台；进入后台或锁屏后将停止服务。").signalFont(12).foregroundColor(Signal.warning)
+        Text("切到后台会断开连接。切回 APS 时，若未检测到网络变化，代理会自动恢复。").signalFont(12).foregroundColor(Signal.warning)
         Text("当前地址：\(host)").signalFont(12,mono:true)
         Toggle("我确认当前网络可信，并了解无鉴权风险。",isOn:$trusted).signalFont(13).frame(minHeight:56).tint(Signal.accent).accessibilityIdentifier("trust-network")
         PrimaryAction(title:"确认并启动",enabled:trusted && store.host == host && store.networkRevision == revision) {
@@ -125,7 +125,7 @@ private struct InformationContent:View {
     private var detail:String {
         switch topic {
         case .risk: return "这是局域网 HTTP / SOCKS5 代理，不是 VPN 客户端。没有用户名密码，不要映射到公网。HTTPS CONNECT 保留客户端到目标的 TLS，不代表所有 HTTP 或 SOCKS 流量已加密。\n\nSOCKS5 仅支持 TCP CONNECT；不支持 UDP、BIND、限速、白名单或设备身份识别。"
-        case .background: return "普通 iOS App 不能无限期在后台监听端口。本版本在进入后台时主动关闭会话，返回后由你重新启动。不会使用静音音频、定位或伪装后台任务保活。\n\n可选的屏幕常亮只在前台运行时生效，并会增加耗电；不能阻止手动锁屏或系统终止。"
+        case .background: return "进入后台或锁屏会关闭当前连接。回到 APS 时，若离开前代理正在运行，且未检测到网络变化，代理会用原端口重新监听，客户端可以重新连接。\n\n手动停止、检测到网络变化或 App 被系统终止后，需要再次确认启动。屏幕常亮仅在前台运行时生效。"
         case .route: return "出站连接由 iOS 选择路由。本应用不建立 VPN 接口，不占用 VPN 槽位，也不强制绑定某个出口。其他 VPN、分流配置、Wi-Fi 或蜂窝策略可能改变实际路径，需要在目标设备验证。"
         case .theme: return "黑曜石 #090D0B × 荧光绿 #C1F76B。\n\n信号环采用原生 Canvas；外圈 20 秒一圈，内圈反向 38 秒一圈。关闭动态效果或离开前台时暂停动画。网络成功状态来自真实本地监听校验，而不是动画计时。"
         case .about: return "本 iOS 实现重新编写，使用 SwiftUI、Network.framework 和 Core Image，不复用已删除的旧 iOS 源码。\n\n产品视觉与行为基于已验收 Android SIGNAL 版本；上游 Android Proxy Server：Copyright 2026 hect0x7。遵循仓库 Apache License 2.0。没有账号、广告、遥测和自动上传。"
